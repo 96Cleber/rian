@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Browser Agent</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #1a1a2e;
+      color: #eee;
+      min-height: 100vh;
+      padding: 40px 20px;
+    }
+    .container { max-width: 900px; margin: 0 auto; }
+    h1 { font-size: 28px; margin-bottom: 8px; }
+    .subtitle { color: #888; margin-bottom: 30px; }
+    .panel {
+      background: #16213e;
+      border-radius: 12px;
+      padding: 24px;
+      margin-bottom: 20px;
+    }
+    label { display: block; margin-bottom: 8px; font-weight: 500; color: #aaa; }
+    textarea {
+      width: 100%;
+      height: 200px;
+      background: #0f0f23;
+      border: 1px solid #333;
+      border-radius: 8px;
+      color: #0f0;
+      font-family: "Fira Code", "Consolas", monospace;
+      font-size: 14px;
+      padding: 16px;
+      resize: vertical;
+    }
+    textarea:focus { outline: none; border-color: #4285f4; }
+    button {
+      background: #4285f4;
+      color: white;
+      border: none;
+      padding: 14px 32px;
+      font-size: 16px;
+      border-radius: 8px;
+      cursor: pointer;
+      margin-top: 16px;
+    }
+    button:hover { background: #3367d6; }
+    button:disabled { background: #444; cursor: not-allowed; }
+    #status {
+      padding: 12px 16px;
+      border-radius: 8px;
+      margin-top: 16px;
+      display: none;
+    }
+    #status.loading { display: block; background: #3d3d00; color: #ffeb3b; }
+    #status.error { display: block; background: #4a1515; color: #ff6b6b; }
+    #status.success { display: block; background: #1b4332; color: #52b788; }
+    #results { display: none; }
+    #results.show { display: block; }
+    #results h2 { margin-bottom: 16px; color: #52b788; }
+    .result-item {
+      background: #0f0f23;
+      border-radius: 8px;
+      padding: 16px;
+      margin-bottom: 12px;
+    }
+    .result-title { font-size: 16px; color: #8ab4f8; margin-bottom: 4px; }
+    .result-title a { color: inherit; text-decoration: none; }
+    .result-title a:hover { text-decoration: underline; }
+    .result-url { font-size: 12px; color: #52b788; word-break: break-all; margin-bottom: 8px; }
+    .result-snippet { font-size: 14px; color: #aaa; line-height: 1.5; }
+    .raw-json {
+      background: #0f0f23;
+      border-radius: 8px;
+      padding: 16px;
+      font-family: monospace;
+      font-size: 13px;
+      color: #0f0;
+      white-space: pre-wrap;
+      word-break: break-all;
+      max-height: 400px;
+      overflow-y: auto;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Browser Agent</h1>
+    <p class="subtitle">Escribe un JSON de comandos y la extension los ejecutara en el navegador real</p>
+
+    <div class="panel">
+      <label>Steps JSON:</label>
+      <textarea id="stepsJson">[
+  {"type": "navigate", "url": "https://www.google.com"},
+  {"type": "type", "selector": "textarea[name='q']", "text": "mejor comida del mundo"},
+  {"type": "submit", "selector": "textarea[name='q']"}
+]</textarea>
+      <button id="runBtn">Ejecutar</button>
+      <button id="checkBtn" style="margin-left: 10px; background: #666;">Verificar Resultado</button>
+      <div id="status"></div>
+    </div>
+
+    <div id="results" class="panel">
+      <h2>Resultados</h2>
+      <div id="resultsList"></div>
+      <details style="margin-top: 20px;">
+        <summary style="cursor: pointer; color: #888;">Ver JSON crudo</summary>
+        <div id="rawJson" class="raw-json" style="margin-top: 12px;"></div>
+      </details>
+    </div>
+  </div>
+
+  <script>
+    const stepsJson = document.getElementById("stepsJson");
+    const runBtn = document.getElementById("runBtn");
+    const checkBtn = document.getElementById("checkBtn");
+    const status = document.getElementById("status");
+    const results = document.getElementById("results");
+    const resultsList = document.getElementById("resultsList");
+    const rawJson = document.getElementById("rawJson");
+
+    runBtn.addEventListener("click", () => {
+      let steps;
+      try {
+        steps = JSON.parse(stepsJson.value);
+        if (!Array.isArray(steps)) throw new Error("Debe ser un array");
+      } catch (e) {
+        showStatus("error", "JSON invalido: " + e.message);
+        return;
+      }
+
+      showStatus("loading", "Iniciando... La extension abrira una nueva pestana. Vuelve aqui y haz click en 'Verificar Resultado' cuando termine.");
+      results.classList.remove("show");
+
+      window.postMessage({
+        type: "BROWSER_AGENT_REQUEST",
+        payload: { action: "runSteps", steps }
+      }, "*");
+    });
+
+    checkBtn.addEventListener("click", () => {
+      showStatus("loading", "Verificando...");
+      window.postMessage({
+        type: "BROWSER_AGENT_REQUEST",
+        payload: { action: "checkResult" }
+      }, "*");
+    });
+
+    window.addEventListener("message", (event) => {
+      if (event.data?.type === "BROWSER_AGENT_RESPONSE") {
+        const response = event.data.payload;
+
+        if (response.pending) {
+          showStatus("loading", "Todavia procesando... Espera unos segundos y haz click en 'Verificar Resultado'");
+        } else if (response.success) {
+          showStatus("success", "Completado!");
+          renderResults(response.data);
+        } else {
+          showStatus("error", response.error || "Error desconocido");
+        }
+      }
+    });
+
+    function showStatus(type, message) {
+      status.className = type;
+      status.textContent = message;
+    }
+
+    function renderResults(data) {
+      if (!data) return;
+      rawJson.textContent = JSON.stringify(data, null, 2);
+
+      let html = '<div style="margin-bottom: 16px; color: #888;"><strong>Pagina:</strong> ' +
+        escapeHtml(data.page_title || "") + '</div>';
+
+      if (data.results && data.results.length > 0) {
+        for (const r of data.results) {
+          html += '<div class="result-item">' +
+            '<div class="result-title"><a href="' + escapeHtml(r.url) + '" target="_blank">' +
+            escapeHtml(r.title) + '</a></div>' +
+            '<div class="result-url">' + escapeHtml(r.url) + '</div>' +
+            '<div class="result-snippet">' + escapeHtml(r.snippet) + '</div></div>';
+        }
+      } else {
+        html += '<div style="color: #888;">No se encontraron resultados</div>';
+      }
+
+      resultsList.innerHTML = html;
+      results.classList.add("show");
+    }
+
+    function escapeHtml(str) {
+      const div = document.createElement("div");
+      div.textContent = str || "";
+      return div.innerHTML;
+    }
+  </script>
+</body>
+</html>
